@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Headset drift test</title>
+<style>
+body{font:20px/1.5 sans-serif;margin:0 auto;max-width:760px;padding:24px;background:#10241a;color:#f4f1e4}
+button{font:bold 26px sans-serif;padding:18px 28px;margin:8px 8px 8px 0;border:0;border-radius:10px;background:#e2b93b;color:#10241a}
+button:disabled{opacity:.4}
+#msg{padding:14px;background:#1c3a2b;border-radius:10px}
+canvas#map{width:100%;background:#1c3a2b;border-radius:10px}
+textarea{width:100%;height:90px}
+</style></head><body>
+<h1>Headset drift test</h1>
+<p id="msg">Checking this browser...</p>
+<button id="go" disabled>Start in VR</button><button id="demo">Try with fake data</button>
+<ol>
+<li>Tape an outline on a table or box that the headset can sit inside.</li>
+<li>Press Start in VR, then set the headset in the outline and pull the trigger. That marks the start.</li>
+<li>Carry it round the room for two and a half minutes.</li>
+<li>Set it back in the same outline and pull the trigger again. The number is the drift.</li>
+</ol>
+<h2 id="res">No result yet</h2>
+<canvas id="map" width="720" height="480"></canvas>
+<p>Readings (time in seconds, then x, y, z in metres):</p><textarea id="csv" readonly></textarea>
+<canvas id="gl" width="16" height="16" style="position:fixed;left:0;top:0;opacity:0;pointer-events:none"></canvas>
+<script>
+"use strict";
+var $=function(i){return document.getElementById(i)};
+/* ---------- the drift sums ---------- */
+function Tracker(){this.reset()}
+Tracker.prototype.reset=function(){this.start=null;this.end=null;this.t0=0;this.path=0;this.last=null;this.log=[];this.lost=0;this.jumps=0;this.wasLost=false;this.lastT=0};
+Tracker.prototype.dist=function(a,b){return Math.sqrt(Math.pow(a[0]-b[0],2)+Math.pow(a[1]-b[1],2)+Math.pow(a[2]-b[2],2))};
+Tracker.prototype.update=function(p,t){           // p = [x,y,z] metres or null, t = seconds
+  if(!p){if(this.start&&!this.end&&!this.wasLost)this.lost++;this.wasLost=true;return}
+  this.wasLost=false;
+  if(this.start&&!this.end){
+    if(this.last){var d=this.dist(p,this.last),dt=t-this.lastT;
+      if(d>0.25&&dt<0.5&&d/Math.max(dt,.001)>8)this.jumps++;   // faster than a person can carry it
+    }
+    if(!this.log.length||t-this.t0-this.log[this.log.length-1][0]>=0.1){
+      if(this.log.length)this.path+=this.dist(p,this.log[this.log.length-1].slice(1));
+      this.log.push([t-this.t0,p[0],p[1],p[2]]);
+    }
+  }
+  this.last=p.slice();this.lastT=t};
+Tracker.prototype.mark=function(t){               // trigger: first pull = start, second = finish, third = new test
+  if(!this.last||this.wasLost)return "none";
+  if(!this.start||this.end){var p=this.last;this.reset();this.start=p.slice();this.last=p;this.lastT=t;this.t0=t;this.log=[[0,p[0],p[1],p[2]]];return "start"}
+  this.end=this.last.slice();this.log.push([t-this.t0].concat(this.end));this.tEnd=t-this.t0;return "end"};
+Tracker.prototype.from=function(){return this.start&&this.last?this.dist(this.start,this.end||this.last):0};
+var IN=39.3701,T=new Tracker();
+/* ---------- flat page ---------- */
+function show(){
+  var c=$("map"),g=c.getContext("2d"),L=T.log;g.clearRect(0,0,c.width,c.height);
+  if(L.length>1){var i,x0=1e9,x1=-1e9,z0=1e9,z1=-1e9;
+    for(i=0;i<L.length;i++){x0=Math.min(x0,L[i][1]);x1=Math.max(x1,L[i][1]);z0=Math.min(z0,L[i][3]);z1=Math.max(z1,L[i][3])}
+    var s=Math.min(680/Math.max(x1-x0,.2),440/Math.max(z1-z0,.2));
+    var X=function(v){return 20+(v-x0)*s},Z=function(v){return 20+(v-z0)*s};
+    g.strokeStyle="#e2b93b";g.lineWidth=3;g.beginPath();for(i=0;i<L.length;i++)g.lineTo(X(L[i][1]),Z(L[i][3]));g.stroke();
+    g.fillStyle="#7fe08a";g.beginPath();g.arc(X(L[0][1]),Z(L[0][3]),8,0,7);g.fill();
+    var e=L[L.length-1];g.fillStyle="#ff8a70";g.beginPath();g.arc(X(e[1]),Z(e[3]),6,0,7);g.fill()}
+  $("csv").value="time,x,y,z\n"+L.map(function(r){return r.map(function(v){return v.toFixed(4)}).join(",")}).join("\n");
+  $("res").textContent=T.end?"Drift: "+(T.from()*IN).toFixed(1)+" inches after "+Math.round(T.tEnd)+" s and "+(T.path*3.28084).toFixed(0)+" ft. Tracking lost "+T.lost+" times, jumps "+T.jumps+"."
+    :T.start?"Not finished: the trigger wasn't pulled at the end":"No result yet"}
+/* ---------- text panel shown inside the headset ---------- */
+var tc=document.createElement("canvas");tc.width=1024;tc.height=512;var tx=tc.getContext("2d");
+function panel(t){
+  tx.fillStyle="#10241a";tx.fillRect(0,0,1024,512);tx.textAlign="center";tx.fillStyle="#e2b93b";tx.font="bold 54px sans-serif";
+  var top=T.wasLost||!T.last?"NO POSITION: turn on the lights":T.end?"DRIFT":T.start?"Distance from start":"Put it in the outline, pull trigger";
+  tx.fillText(top,512,90);tx.fillStyle="#fff";tx.font="bold 150px sans-serif";
+  tx.fillText(T.start?(T.from()*IN).toFixed(1)+" in":"ready",512,270);tx.font="42px sans-serif";
+  if(T.last)tx.fillText("x "+T.last[0].toFixed(2)+"  y "+T.last[1].toFixed(2)+"  z "+T.last[2].toFixed(2)+" m",512,370);
+  tx.fillText("time "+Math.round(T.start?(T.end?T.tEnd:t-T.t0):0)+" s   lost "+T.lost+"   jumps "+T.jumps,512,440)}
+var gl,prog,tex,uP,uE,lastPanel=-9;
+function initGL(){
+  gl=$("gl").getContext("webgl",{xrCompatible:true})||$("gl").getContext("experimental-webgl");if(!gl)throw Error("no WebGL");
+  function sh(k,s){var o=gl.createShader(k);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(o));return o}
+  prog=gl.createProgram();
+  gl.attachShader(prog,sh(gl.VERTEX_SHADER,"attribute vec2 a;uniform mat4 P;uniform float e;varying vec2 v;void main(){v=vec2(a.x*.5+.5,.5-a.y*.5);gl_Position=P*vec4(a.x*.7-e,a.y*.35,-1.6,1.);}"));
+  gl.attachShader(prog,sh(gl.FRAGMENT_SHADER,"precision mediump float;varying vec2 v;uniform sampler2D s;void main(){gl_FragColor=texture2D(s,v);}"));
+  gl.linkProgram(prog);gl.useProgram(prog);uP=gl.getUniformLocation(prog,"P");uE=gl.getUniformLocation(prog,"e");
+  gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+  var a=gl.getAttribLocation(prog,"a");gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,2,gl.FLOAT,false,0,0);
+  tex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,tex);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE)}
+function prep(t){if(t-lastPanel>.1){panel(t);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,tc);lastPanel=t}
+  gl.clearColor(.03,.08,.05,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT)}
+function eye(P,x,vp){gl.viewport(vp[0],vp[1],vp[2],vp[3]);gl.uniformMatrix4fv(uP,false,P);gl.uniform1f(uE,x);gl.drawArrays(gl.TRIANGLE_STRIP,0,4)}
+/* ---------- new browsers: WebXR ---------- */
+function startXR(){
+  navigator.xr.requestSession("immersive-vr",{optionalFeatures:["local-floor"]}).then(function(s){
+    initGL();T.reset();lastPanel=-9;var now=0;
+    s.addEventListener("select",function(){T.mark(now)});s.addEventListener("end",show);
+    var ready=gl.makeXRCompatible?gl.makeXRCompatible():Promise.resolve();
+    return ready.then(function(){s.updateRenderState({baseLayer:new XRWebGLLayer(s,gl)});
+      return s.requestReferenceSpace("local-floor").catch(function(){return s.requestReferenceSpace("local")})}).then(function(ref){
+      s.requestAnimationFrame(function f(ms,fr){s.requestAnimationFrame(f);now=ms/1000;var po=fr.getViewerPose(ref),b=s.renderState.baseLayer;
+        var p=po&&!po.emulatedPosition?po.transform.position:null;T.update(p?[p.x,p.y,p.z]:null,now);
+        gl.bindFramebuffer(gl.FRAMEBUFFER,b.framebuffer);prep(now);
+        if(po)po.views.forEach(function(v){var q=b.getViewport(v);eye(v.projectionMatrix,v.eye==="right"?.032:v.eye==="left"?-.032:0,[q.x,q.y,q.width,q.height])})})})
+  }).catch(fail)}
+/* ---------- older browsers: WebVR ---------- */
+function startVR(d){
+  try{initGL()}catch(e){return fail(e)}
+  var c=$("gl"),L=d.getEyeParameters("left"),R=d.getEyeParameters("right");c.width=2*Math.max(L.renderWidth,R.renderWidth);c.height=Math.max(L.renderHeight,R.renderHeight);
+  d.requestPresent([{source:c}]).then(function(){T.reset();lastPanel=-9;var fd=new VRFrameData(),was=false;
+    d.requestAnimationFrame(function f(ms){if(!d.isPresenting)return show();d.requestAnimationFrame(f);var t=performance.now()/1000;d.getFrameData(fd);
+      var p=fd.pose&&fd.pose.position;T.update(p?[p[0],p[1],p[2]]:null,t);
+      var down=false,g=navigator.getGamepads?navigator.getGamepads():[];for(var i=0;i<g.length;i++)if(g[i])for(var j=0;j<g[i].buttons.length;j++)if(g[i].buttons[j].pressed)down=true;
+      if(down&&!was)T.mark(t);was=down;prep(t);
+      eye(fd.leftProjectionMatrix,L.offset[0],[0,0,c.width/2,c.height]);eye(fd.rightProjectionMatrix,R.offset[0],[c.width/2,0,c.width/2,c.height]);d.submitFrame()})}).catch(fail)}
+function fail(e){$("msg").textContent="VR didn't start: "+(e&&e.message||e)}
+/* ---------- which one does this browser have? ---------- */
+function no(why){$("msg").textContent="This browser can't do the test: "+why+" Send this message to Claude."}
+function old(){if(!navigator.getVRDisplays)return no("it has no WebXR or WebVR.");
+  navigator.getVRDisplays().then(function(a){if(!a.length)return no("WebVR found no headset.");var d=a[0];
+    if(!d.capabilities.hasPosition)return no("it only shares which way the headset points, not where it is.");
+    $("msg").textContent="Ready (WebVR, "+d.displayName+").";$("go").disabled=false;$("go").onclick=function(){startVR(d)}},function(e){no(e.message)})}
+if(!window.isSecureContext)no("the address must start with https.");
+else if(navigator.xr&&navigator.xr.isSessionSupported)navigator.xr.isSessionSupported("immersive-vr").then(function(y){
+  if(!y)return old();$("msg").textContent="Ready (WebXR).";$("go").disabled=false;$("go").onclick=startXR},old);
+else old();
+/* ---------- fake walk: ends 1.5 inches from the start ---------- */
+function demo(){T.reset();T.update([0,1,0],0);T.mark(0);for(var i=1;i<=1500;i++){var a=i/1500*Math.PI*6;T.update([1.5*Math.sin(a)+.0381*i/1500,1,1.5-1.5*Math.cos(a)],i/10)}T.mark(150);show();$("res").textContent="FAKE DATA. "+$("res").textContent}
+$("demo").onclick=demo;
+</script></body></html>
